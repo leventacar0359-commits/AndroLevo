@@ -154,6 +154,7 @@ jobs:
           import android.text.*
           import org.json.JSONArray
           import java.net.URL
+          import java.util.concurrent.Executors
           class TvCatalogActivity:Activity(){
            data class Station(val name:String,val url:String,val group:String,val logo:String="",val radio:Boolean=false)
            private val gold=0xffffbf55.toInt()
@@ -177,20 +178,38 @@ jobs:
            private fun back(){query="";when(page){0->finish();3->page=1;else->page=0};render()}
            override fun onBackPressed(){back()}
            private fun fetch(u:String):String=URL(u).openConnection().apply{connectTimeout=12000;readTimeout=20000}.getInputStream().bufferedReader().use{it.readText()}
-           private fun parse(s:String):List<Station>{var name="";var group="Diğer";var logo="";val out=mutableListOf<Station>();for(raw in s.lineSequence()){val l=raw.trim();if(l.startsWith("#EXTINF")){name=l.substringAfterLast(',').trim();logo=l.substringAfter("tvg-logo=", "").substringAfter('"', "").substringBefore('"');group=l.substringAfter("group-title=", "").substringAfter('"', "").substringBefore('"').ifBlank{"Diğer"}}else if(l.startsWith("https://")&&name.isNotBlank()){out.add(Station(name,l,group,logo));name=""}};return out}
-           private fun load(){if(loading)return;loading=true;render();Thread{val tv=runCatching{fetch("https://iptv-org.github.io/iptv/countries/tr.m3u").also{prefs.edit().putString("tv",it).apply()}}.getOrElse{prefs.getString("tv","").orEmpty()};val rr=runCatching{fetch("https://de1.api.radio-browser.info/json/stations/bycountrycodeexact/TR?hidebroken=true&limit=1000").also{prefs.edit().putString("radio",it).apply()}}.getOrElse{prefs.getString("radio","[]").orEmpty()};val rs=runCatching{val a=JSONArray(rr);(0 until a.length()).mapNotNull{i->val o=a.getJSONObject(i);val u=o.optString("url_resolved");if(u.startsWith("https://"))Station(o.optString("name"),u,"Radyo",o.optString("favicon"),radio=true)else null}}.getOrDefault(emptyList());val ts=parse(tv)+parse(prefs.getString("custom","").orEmpty());runOnUiThread{if(!isFinishing&&!isDestroyed){stations=ts.distinctBy{it.url};radios=rs.distinctBy{it.url};loading=false;render();if(stations.isEmpty())Toast.makeText(this,"TV listesi alınamadı. + ile liste ekleyin.",Toast.LENGTH_LONG).show()}}}.start()}
+           private fun category(g:String):String {val v=g.lowercase(java.util.Locale.ROOT);return when {"news" in v || "haber" in v -> "Haber"; "sport" in v || "spor" in v -> "Spor"; "music" in v || "müzik" in v -> "Müzik"; "kids" in v || "çocuk" in v -> "Çocuk"; "documentary" in v || "belgesel" in v -> "Belgesel"; "local" in v || "yerel" in v -> "Yerel"; "general" in v || "ulusal" in v || "entertainment" in v -> "Ulusal"; else -> "Diğer"}}
+           private fun reachable(st:Station):Boolean=runCatching{val c=URL(st.url).openConnection() as java.net.HttpURLConnection;c.connectTimeout=5000;c.readTimeout=5000;try{if(c.responseCode !in 200..299)false else c.inputStream.use{it.read()!=-1}}finally{c.disconnect()}}.getOrDefault(false)
+           private fun checked(items:List<Station>):List<Station>{val pool=Executors.newFixedThreadPool(12);return try{val unique=items.distinctBy{it.url};val tasks=unique.map{st->pool.submit<Boolean>{reachable(st)}};unique.filterIndexed{i,_->runCatching{tasks[i].get()}.getOrDefault(false)}}finally{pool.shutdownNow()}}
+           private fun parse(s:String):List<Station>{var name="";var group="Diğer";var logo="";val out=mutableListOf<Station>();for(raw in s.lineSequence()){val l=raw.trim();if(l.startsWith("#EXTINF")){name=l.substringAfterLast(',').trim();logo=l.substringAfter("tvg-logo=", "").substringAfter('"', "").substringBefore('"');group=l.substringAfter("group-title=", "").substringAfter('"', "").substringBefore('"').ifBlank{"Diğer"}}else if(l.startsWith("https://")&&name.isNotBlank()){out.add(Station(name,l,category(group),logo));name=""}};return out}
+           private fun load(){if(loading)return;loading=true;render();Thread{val tv=runCatching{fetch("https://iptv-org.github.io/iptv/countries/tr.m3u").also{prefs.edit().putString("tv",it).apply()}}.getOrElse{prefs.getString("tv","").orEmpty()};val rr=runCatching{fetch("https://de1.api.radio-browser.info/json/stations/bycountrycodeexact/TR?hidebroken=true&limit=1000").also{prefs.edit().putString("radio",it).apply()}}.getOrElse{prefs.getString("radio","[]").orEmpty()};val rs=runCatching{val a=JSONArray(rr);(0 until a.length()).mapNotNull{i->val o=a.getJSONObject(i);val u=o.optString("url_resolved");if(u.startsWith("https://"))Station(o.optString("name"),u,"Radyo",o.optString("favicon"),radio=true)else null}}.getOrDefault(emptyList());val ts=checked(parse(tv)+parse(prefs.getString("custom","").orEmpty()));runOnUiThread{if(!isFinishing&&!isDestroyed){stations=ts.distinctBy{it.url};radios=rs.distinctBy{it.url};loading=false;render();if(stations.isEmpty())Toast.makeText(this,"TV listesi alınamadı. + ile liste ekleyin.",Toast.LENGTH_LONG).show()}}}.start()}
            private fun add(){ask("HTTPS M3U liste adresi"){u->if(!u.startsWith("https://"))return@ask;Thread{runCatching{fetch(u)}.onSuccess{v->if(parse(v).isNotEmpty()){prefs.edit().putString("custom",prefs.getString("custom","").orEmpty()+"\n"+v).apply();runOnUiThread{load()}}else runOnUiThread{play(Station("Özel yayın",u,"Diğer"))}}.onFailure{runOnUiThread{Toast.makeText(this,"Liste açılamadı",Toast.LENGTH_LONG).show()}}}.start()}}
-           private fun play(s:Station){if(s.radio)startService(Intent(this,AndroLevoMediaService::class.java).putExtra("url",s.url))else startActivity(Intent(this,VideoPlayerActivity::class.java).putExtra("url",s.url))}
+           private fun play(s:Station){if(s.radio)startService(Intent(this,AndroLevoMediaService::class.java).putExtra("url",s.url))else {val queue=stations.filter{(page!=3 || it.group==group)&&it.name.contains(query,true)}.toMutableList();if(queue.none{it.url==s.url})queue.add(s);VideoPlayerActivity.queue=queue.map{it.name to it.url};startActivity(Intent(this,VideoPlayerActivity::class.java).putExtra("url",s.url))}}
           }''')
-          put(k+'VideoPlayerActivity.kt','''package com.androleve.auto
+          put(k+'VideoPlayerActivity.kt',r'''package com.androleve.auto
           import android.app.Activity
           import android.os.Bundle
-          import androidx.media3.common.MediaItem
+          import android.view.*
+          import android.widget.*
+          import androidx.media3.common.*
           import androidx.media3.exoplayer.ExoPlayer
           import androidx.media3.ui.PlayerView
-          class VideoPlayerActivity:Activity(){private var player:ExoPlayer?=null
-          override fun onCreate(b:Bundle?){super.onCreate(b);val view=PlayerView(this);setContentView(view);player=ExoPlayer.Builder(this).build().also{view.player=it;it.setMediaItem(MediaItem.fromUri(intent.getStringExtra("url").orEmpty()));it.prepare();it.play()}}
-          override fun onStop(){player?.pause();super.onStop()};override fun onDestroy(){player?.release();super.onDestroy()}}''')
+          class VideoPlayerActivity:Activity(){
+           companion object {var queue:List<Pair<String,String>> = emptyList()}
+           private var items:MutableList<Pair<String,String>> = mutableListOf()
+           private var index=0
+           private lateinit var player:ExoPlayer
+           private lateinit var view:PlayerView
+           private lateinit var label:TextView
+           private lateinit var detector:GestureDetector
+           private var failed=0
+           private fun tune(){if(items.isEmpty()){finish();return};val item=items[index];label.text=item.first;player.setMediaItem(MediaItem.fromUri(item.second));player.prepare();player.play()}
+           private fun move(delta:Int){if(items.isEmpty())return;failed=0;index=(index+delta+items.size)%items.size;tune()}
+           override fun onCreate(b:Bundle?){super.onCreate(b);val url=intent.getStringExtra("url").orEmpty();items=(if(queue.any{it.second==url})queue else listOf("Canlı yayın" to url)).toMutableList();index=items.indexOfFirst{it.second==url}.coerceAtLeast(0);val root=FrameLayout(this);view=PlayerView(this);root.addView(view,FrameLayout.LayoutParams(-1,-1));label=TextView(this).apply{setTextColor(-1);textSize=20f;setBackgroundColor(0xaa000000.toInt());setPadding(16,12,16,12)};root.addView(label,FrameLayout.LayoutParams(-1,-2,Gravity.TOP));setContentView(root);player=ExoPlayer.Builder(this).build();view.player=player;player.addListener(object:Player.Listener{override fun onPlaybackStateChanged(state:Int){if(state==Player.STATE_READY)failed=0};override fun onPlayerError(error:PlaybackException){if(items.isEmpty())return;failed++;val bad=items.removeAt(index);Toast.makeText(this@VideoPlayerActivity,"Yayın açılamadı: ${bad.first}",Toast.LENGTH_SHORT).show();if(items.isEmpty()){finish();return};index%=items.size;tune()}});detector=GestureDetector(this,object:GestureDetector.SimpleOnGestureListener(){override fun onDown(e:MotionEvent)=true;override fun onSingleTapConfirmed(e:MotionEvent):Boolean{if(view.isControllerFullyVisible)view.hideController() else view.showController();return true};override fun onDoubleTap(e:MotionEvent):Boolean{if(player.isPlaying)player.pause() else player.play();return true};override fun onFling(e1:MotionEvent?,e2:MotionEvent,vx:Float,vy:Float):Boolean{val x=e2.x-(e1?.x?:e2.x);val y=e2.y-(e1?.y?:e2.y);if(kotlin.math.abs(x)>80*resources.displayMetrics.density && kotlin.math.abs(x)>kotlin.math.abs(y)){move(if(x<0)1 else -1);return true};if(y< -80*resources.displayMetrics.density){AlertDialogList();return true};return false}});view.setOnTouchListener{_,e->detector.onTouchEvent(e);true};tune()}
+           private fun AlertDialogList(){android.app.AlertDialog.Builder(this).setTitle("Kanallar").setItems(items.map{it.first}.toTypedArray()){_,i->index=i;tune()}.show()}
+           override fun onStop(){player.pause();super.onStop()}
+           override fun onDestroy(){player.release();super.onDestroy()}
+          }''')
           put(k+'WebMediaActivity.kt','''package com.androleve.auto
           import android.app.Activity
           import android.os.Bundle
