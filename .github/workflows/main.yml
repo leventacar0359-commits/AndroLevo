@@ -146,10 +146,20 @@ jobs:
           import xml.etree.ElementTree as ET
           for p in Path('app').rglob('*.xml'): ET.parse(p)
           PY
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
       - name: SDK and wrapper
+        shell: bash
         run: |
-          sdkmanager 'platforms;android-34' 'build-tools;34.0.0'
+          set -euo pipefail
+          SDKMANAGER="$(command -v sdkmanager || true)"
+          if [ -z "$SDKMANAGER" ]; then
+            SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager -print -quit)"
+          fi
+          test -x "$SDKMANAGER"
+          "$SDKMANAGER" --sdk_root="$ANDROID_HOME" 'platforms;android-34' 'build-tools;34.0.0' 'platform-tools'
           gradle wrapper --gradle-version 8.7
+          chmod +x gradlew
       - name: Tests and build
         run: ./gradlew --no-daemon testDebugUnitTest assembleDebug assembleRelease
       - name: Sign APK
